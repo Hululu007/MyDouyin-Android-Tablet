@@ -1,12 +1,8 @@
 package dev.margbug.mydouyin.ui.screens
 
 import android.annotation.SuppressLint
-import android.app.Activity
-import android.app.PictureInPictureParams
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.util.Rational
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -49,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -109,10 +106,9 @@ internal fun PlatformWatchScreen(
     onFullscreenChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val view = LocalView.current
     val inPip = LocalPlatformPictureInPicture.current
-    val activity = view.context as? Activity
-    val canUsePip = activity != null && context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    val activity = LocalActivity.current
+    val view = LocalView.current
     val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val tiktok = card.source == "tiktok"
@@ -137,6 +133,9 @@ internal fun PlatformWatchScreen(
     var showVerification by remember(card.id) { mutableStateOf(false) }
     var pendingInteraction by remember(card.id) { mutableStateOf<Pair<String, Boolean>?>(null) }
     val video = detail?.card ?: card
+    val vertical = tiktok && video.aspect != "16:9"
+    var videoWidth by remember(card.id) { mutableIntStateOf(if (vertical) 9 else 16) }
+    var videoHeight by remember(card.id) { mutableIntStateOf(if (vertical) 16 else 9) }
     val current = session
     val live = card.isLive || current?.isLive == true
     val offline = offlineUrl != null
@@ -247,13 +246,6 @@ internal fun PlatformWatchScreen(
             Toast.makeText(context, "无法打开页面", Toast.LENGTH_SHORT).show()
         }
     }
-    fun enterPip() {
-        val ratio = if (tiktok && video.aspect != "16:9") Rational(9, 16) else Rational(16, 9)
-        val entered = runCatching {
-            activity?.enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).build()) == true
-        }.getOrDefault(false)
-        if (!entered) Toast.makeText(context, "系统暂时无法进入画中画", Toast.LENGTH_SHORT).show()
-    }
     fun interact(action: String, enabled: Boolean) {
         if (!signedIn) {
             onLogin()
@@ -305,6 +297,10 @@ internal fun PlatformWatchScreen(
         }
     }
     val stream = offlineUrl ?: current?.streamUrl
+    val enterPip = playbackPictureInPicture(
+        useWebPlayer || (stream != null && error == null && !controls.audioOnly),
+        if (useWebPlayer) 9 else videoWidth, if (useWebPlayer) 16 else videoHeight
+    )
 
     val videoOnly = controls.fullscreen || inPip
     BoxWithConstraints(Modifier.fillMaxSize().background(if (tiktok || videoOnly) Color.Black else MaterialTheme.colorScheme.background)) {
@@ -339,12 +335,11 @@ internal fun PlatformWatchScreen(
                 ) {
                     if (useWebPlayer) {
                         TikTokEmbeddedPlayer(card.watchUrl(), Modifier.align(Alignment.Center)
-                            .fillMaxHeight().aspectRatio(9f / 16f, matchHeightConstraintsFirst = true))
-                        TextButton(onClick = {
-                            useWebPlayer = false
-                            retry++
-                        }, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) {
-                            Text("返回原生播放")
+                            .then(if (inPip) Modifier.fillMaxSize() else
+                                Modifier.fillMaxHeight().aspectRatio(9f / 16f, matchHeightConstraintsFirst = true)))
+                        if (!inPip) Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) {
+                            TextButton(onClick = { useWebPlayer = false; retry++ }) { Text("返回原生播放") }
+                            if (enterPip != null) TextButton(onClick = enterPip) { Text("画中画") }
                         }
                     } else if (stream != null) {
                         ExoVideoPlayer(
@@ -359,6 +354,7 @@ internal fun PlatformWatchScreen(
                                 if (duration > 0) controls.duration = duration
                             },
                             onSeekConsumed = { controls.seek = null },
+                            onVideoSizeChanged = { width, height -> videoWidth = width; videoHeight = height },
                             onEnded = {
                                 controls.playing = false
                                 saveProgress()
@@ -378,14 +374,14 @@ internal fun PlatformWatchScreen(
                         )
                         Box(Modifier.fillMaxSize().clickable { controls.playing = !controls.playing },
                             contentAlignment = Alignment.Center) {
-                            if (!controls.playing) Icon(Icons.Default.PlayArrow, "播放", Modifier.size(58.dp), tint = Color.White)
+                            if (!inPip && !controls.playing) Icon(Icons.Default.PlayArrow, "播放", Modifier.size(58.dp), tint = Color.White)
                             if (controls.audioOnly && controls.playing) Icon(Icons.Default.Headphones, "正在听音频",
                                 Modifier.size(58.dp), tint = Color.White)
                         }
                     } else if (error == null) {
                         CircularProgressIndicator(Modifier.align(Alignment.Center))
                     }
-                    if (error != null && !useWebPlayer) {
+                    if (error != null && !useWebPlayer && !inPip) {
                         Column(Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.7f))
                             .padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(error.orEmpty(), color = Color.White)
@@ -460,7 +456,7 @@ internal fun PlatformWatchScreen(
                             }
                         }
                         if (stream != null) WatchDock(controls, current, live, tiktok, offline, continuous,
-                            onContinuousChange, ::changeFullscreen, if (canUsePip) ::enterPip else null)
+                            onContinuousChange, ::changeFullscreen, enterPip)
                     }
                 }
                 if (!tiktok && !videoOnly) {

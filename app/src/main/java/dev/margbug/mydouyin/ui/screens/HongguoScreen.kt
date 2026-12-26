@@ -83,6 +83,7 @@ fun HongguoScreen(
     val c = LocalCupertinoColors.current
     val tabletLayout = LocalTabletLayout.current
     val scope = rememberCoroutineScope()
+    val inPip = LocalPlatformPictureInPicture.current
 
     fun loadDiscover(reset: Boolean) {
         if (state.loading) return
@@ -205,6 +206,7 @@ fun HongguoScreen(
 
                     VerticalPager(
                         state = pagerState,
+                        userScrollEnabled = !inPip,
                         beyondViewportPageCount = 1,
                         modifier = Modifier.fillMaxSize().background(Color.Black)
                     ) { page ->
@@ -442,6 +444,7 @@ private fun HongguoFeedVideoPage(
     val tabletLayout = LocalTabletLayout.current
     val haptic = LocalHapticFeedback.current
     val clock = remember(series.id) { PlaybackClock() }
+    val inPip = LocalPlatformPictureInPicture.current
 
     var detail by remember(series.id) { mutableStateOf(state.seriesDetailCache[series.id]) }
     var firstEpId by remember(series.id) { mutableStateOf("") }
@@ -461,6 +464,9 @@ private fun HongguoFeedVideoPage(
     var showComments by remember(series.id) { mutableStateOf(false) }
     if (isActive) PlaybackControlsTimeout(controls, showComments || showSpeedPicker || menuExpanded)
     var errMsg by remember(series.id) { mutableStateOf<String?>(null) }
+    var videoWidth by remember(series.id) { mutableIntStateOf(9) }
+    var videoHeight by remember(series.id) { mutableIntStateOf(16) }
+    val enterPip = playbackPictureInPicture(isActive && proxyUrl != null && errMsg == null, videoWidth, videoHeight)
 
     val boostSpeed = if (speed >= 2.0f) 3.0f else 2.0f
     val effectiveSpeed = if (longPressBoosting) boostSpeed else speed
@@ -562,6 +568,7 @@ private fun HongguoFeedVideoPage(
                     },
                     onSeekConsumed = { seekToMs = null },
                     onIsPlayingChanged = { playing -> isPlaying = playing },
+                    onVideoSizeChanged = { width, height -> videoWidth = width; videoHeight = height },
                     onSkipNext = onSkipNext,
                     onSkipPrevious = onSkipPrevious,
                     onError = { errMsg = it },
@@ -579,7 +586,7 @@ private fun HongguoFeedVideoPage(
             DanmakuOverlay(
                 items = danmakuList,
                 clock = clock,
-                enabled = showDanmaku && isActive,
+                enabled = showDanmaku && isActive && !inPip,
                 opacity = settings.danmakuOpacity,
                 speedFactor = settings.danmakuSpeed,
                 fontScale = settings.danmakuFontScale,
@@ -591,7 +598,7 @@ private fun HongguoFeedVideoPage(
             )
 
             AnimatedVisibility(
-                visible = longPressBoosting,
+                visible = longPressBoosting && !inPip,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier
@@ -611,7 +618,7 @@ private fun HongguoFeedVideoPage(
                 }
             }
 
-            if (!isPlaying && errMsg == null) {
+            if (!inPip && !isPlaying && errMsg == null) {
                 SoftLightSurface(
                     shape = CircleShape,
                     onDarkMedia = true,
@@ -625,7 +632,7 @@ private fun HongguoFeedVideoPage(
                 }
             }
 
-            if (errMsg != null) {
+            if (errMsg != null && !inPip) {
                 SoftLightSurface(
                     shape = RoundedCornerShape(14.dp),
                     onDarkMedia = true,
@@ -636,7 +643,7 @@ private fun HongguoFeedVideoPage(
             }
 
             AnimatedVisibility(
-                visible = controls.visible,
+                visible = controls.visible && !inPip,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -712,7 +719,11 @@ private fun HongguoFeedVideoPage(
                             onSeek = { seekToMs = it },
                             menuExpanded = menuExpanded,
                             onToggleMenu = { menuExpanded = !menuExpanded },
-                            menuActions = listOf(
+                            menuActions = listOfNotNull(
+                                enterPip?.let { enter -> DockMenuAction("画中画", Icons.Default.PictureInPictureAlt) {
+                                    menuExpanded = false
+                                    enter()
+                                } },
                                 DockMenuAction("剧集", Icons.Default.List, active = true) {
                                     menuExpanded = false
                                     onOpenEpisodes()
@@ -744,7 +755,7 @@ private fun HongguoFeedVideoPage(
                 }
             }
 
-            if (showSpeedPicker) {
+            if (showSpeedPicker && !inPip) {
                 SoftLightOptionOverlay(
                     title = "选择播放倍速",
                     options = HG_FEED_SPEED_OPTIONS.map { sp -> "${sp}x" to (sp == speed) },
@@ -757,7 +768,7 @@ private fun HongguoFeedVideoPage(
             }
         }
 
-        if (showComments) {
+        if (showComments && !inPip) {
             CompositionLocalProvider(LocalHazeState provides mediaHaze) {
                 CommentsSheet(
                     title = "短剧评论",

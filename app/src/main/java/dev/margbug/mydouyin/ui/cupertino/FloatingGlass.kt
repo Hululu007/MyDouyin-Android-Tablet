@@ -31,6 +31,7 @@ internal fun FloatingGlass(
     panel: Boolean = false,
     selected: Boolean = false,
     clear: Boolean = false,
+    opaque: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
     val dark = onMedia || LocalCupertinoColors.current.isDark
@@ -50,7 +51,9 @@ internal fun FloatingGlass(
         dark -> 0.23f
         else -> 0.36f
     })
-    val backdrop = if (glassEnabled && haze != null) {
+    val backdrop = if (opaque) {
+        Modifier.background(base)
+    } else if (glassEnabled && haze != null) {
         Modifier.hazeEffect(
             state = haze,
             style = HazeStyle(

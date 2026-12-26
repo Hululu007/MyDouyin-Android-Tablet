@@ -1,30 +1,23 @@
 package dev.margbug.mydouyin.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Comment
-import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -35,11 +28,11 @@ import dev.margbug.mydouyin.ui.components.formatCount
 import dev.margbug.mydouyin.ui.components.formatDuration
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
 
-internal enum class BiliWatchTab(val title: String, val icon: ImageVector) {
-    EPISODES("选集", Icons.AutoMirrored.Filled.PlaylistPlay),
-    COMMENTS("评论", Icons.AutoMirrored.Filled.Comment),
-    RELATED("相关推荐", Icons.Default.Explore),
-    DANMAKU("弹幕", Icons.Default.Subtitles)
+internal enum class BiliWatchTab(val title: String) {
+    RELATED("相关视频"),
+    COMMENTS("评论"),
+    EPISODES("播放列表"),
+    DANMAKU("弹幕")
 }
 
 @Composable
@@ -58,39 +51,28 @@ internal fun BiliWatchSidebar(
 ) {
     val c = LocalCupertinoColors.current
     val video = detail.video
-    val shape = RoundedCornerShape(20.dp)
-    Column(modifier.clip(shape).background(c.cardBackground).border(1.dp, c.glassBorder, shape)) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 14.dp, end = 5.dp, top = 7.dp, bottom = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            AsyncImage(CoreManager.imageUrl("bili", video.avatar), null,
-                Modifier.size(36.dp).clip(CircleShape), contentScale = ContentScale.Crop)
-            Column(Modifier.weight(1f)) {
-                Text(video.author.ifBlank { "UP 主" }, color = c.label, fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (video.tname.isNotBlank()) Text(video.tname, color = c.secondaryLabel,
-                    style = MaterialTheme.typography.labelSmall)
-            }
-            IconButton(onClick = onClose) { Icon(Icons.Default.Close, "关闭侧栏", tint = c.secondaryLabel) }
-        }
-        Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 4.dp)) {
+    Column(modifier.background(c.cardBackground)) {
+        Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             BiliWatchTab.entries.forEach { item ->
                 val selected = item == tab
                 val tint = if (selected) c.accent else c.secondaryLabel
                 Column(
                     Modifier.weight(1f).clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
                         .selectable(selected, role = Role.Tab) { onSelect(item) }
-                        .padding(top = 8.dp),
+                        .heightIn(min = 48.dp),
+                    verticalArrangement = Arrangement.Bottom,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(item.icon, null, Modifier.size(16.dp), tint = tint)
                     val title = if (item == BiliWatchTab.COMMENTS) "评论 ${formatCount(video.reply)}" else item.title
                     Text(title, color = tint, style = MaterialTheme.typography.labelMedium, maxLines = 1,
-                        modifier = Modifier.padding(top = 3.dp, bottom = 7.dp))
-                    Box(Modifier.width(22.dp).height(2.dp).background(if (selected) c.accent else c.cardBackground))
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 12.dp))
+                    Box(Modifier.fillMaxWidth(0.78f).height(3.dp)
+                        .background(if (selected) c.accent else Color.Transparent))
                 }
+            }
+            IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.Close, "关闭侧栏", Modifier.size(17.dp), tint = c.secondaryLabel)
             }
         }
         HorizontalDivider(color = c.separator)
@@ -178,14 +160,20 @@ private fun BiliSidebarItem(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (!cover.isNullOrBlank()) {
-            AsyncImage(CoreManager.imageUrl("bili", cover), null,
-                Modifier.width(101.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(7.dp)),
-                contentScale = ContentScale.Crop)
+            Box(Modifier.fillMaxWidth(0.50f).aspectRatio(16f / 10f).clip(RoundedCornerShape(8.dp))) {
+                AsyncImage(CoreManager.imageUrl("bili", cover), null, Modifier.matchParentSize(),
+                    contentScale = ContentScale.Crop)
+                if (duration > 0) Text(formatDuration(duration), Modifier.align(Alignment.BottomEnd)
+                    .padding(4.dp).background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                    color = Color.White, style = MaterialTheme.typography.labelSmall)
+            }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, color = if (selected) c.accent else c.label, maxLines = 2,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-            val meta = listOfNotNull(subtitle, duration.takeIf { it > 0 }?.let(::formatDuration)).joinToString(" · ")
+            val meta = listOfNotNull(subtitle, duration.takeIf { it > 0 && cover.isNullOrBlank() }
+                ?.let(::formatDuration)).joinToString(" · ")
             if (meta.isNotBlank()) Text(meta, color = c.secondaryLabel, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
         }

@@ -1,6 +1,7 @@
 package dev.margbug.mydouyin.ui.screens
 
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.fadeIn
@@ -94,7 +95,11 @@ fun BiliPlayerScreen(
     var seekToMs by remember { mutableStateOf<Long?>(null) }
     var pendingResumeMs by remember { mutableLongStateOf(0L) }
     var fullscreen by remember { mutableStateOf(false) }
-    val landscapeWatch = LocalTabletLayout.current && !fullscreen
+    val inPip = LocalPlatformPictureInPicture.current
+    val videoOnly = fullscreen || inPip
+    val landscapeWatch = LocalTabletLayout.current && !videoOnly
+    var videoWidth by remember(bvid) { mutableIntStateOf(16) }
+    var videoHeight by remember(bvid) { mutableIntStateOf(9) }
     var sidebarVisible by remember { mutableStateOf(true) }
     var sidebarTab by remember { mutableStateOf<BiliWatchTab?>(null) }
     var muted by remember { mutableStateOf(false) }
@@ -110,6 +115,7 @@ fun BiliPlayerScreen(
     var commentsRevision by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    val enterPip = playbackPictureInPicture(proxyUrl != null && error == null, videoWidth, videoHeight)
     var playRequest by remember { mutableIntStateOf(0) }
 
     val boostSpeed = if (speed >= 2.0f) 3.0f else 2.0f
@@ -221,7 +227,7 @@ fun BiliPlayerScreen(
             }
     }
 
-    val containerMod = if (fullscreen) {
+    val containerMod = if (videoOnly) {
         Modifier.fillMaxSize().background(Color.Black)
     } else {
         Modifier.fillMaxSize().background(c.background).systemBarsPadding()
@@ -230,9 +236,7 @@ fun BiliPlayerScreen(
     val playerHaze = remember { HazeState() }
     val pages = detail?.pages.orEmpty()
     val currentPageIdx = pages.indexOfFirst { it.cid == currentCid }
-    val defaultTab = if (pages.size > 1 || !detail?.season?.episodes.isNullOrEmpty()) {
-        BiliWatchTab.EPISODES
-    } else BiliWatchTab.RELATED
+    val defaultTab = BiliWatchTab.RELATED
 
     val showVideoComments = {
         if (landscapeWatch) {
@@ -287,7 +291,8 @@ fun BiliPlayerScreen(
                     overlayPanel = modifier,
                     showHeader = !embedded,
                     paginationCursor = { it.nextOffset },
-                    onLogin = { showLogin = true }
+                    onLogin = { showLogin = true },
+                    opaquePanel = true
                 )
             }
         }
@@ -352,6 +357,7 @@ fun BiliPlayerScreen(
                                     if (d > 0) durMs = d
                                 },
                                 onSeekConsumed = { seekToMs = null },
+                                onVideoSizeChanged = { width, height -> videoWidth = width; videoHeight = height },
                                 onIsPlayingChanged = { playing -> isPlaying = playing },
                                 onSkipNext = if (currentPageIdx in 0 until pages.lastIndex) {
                                     { loadPart(bvid, pages[currentPageIdx + 1].cid, currentQn) }
@@ -372,7 +378,7 @@ fun BiliPlayerScreen(
                         DanmakuOverlay(
                             items = danmakuList,
                             clock = clock,
-                            enabled = showDanmaku,
+                            enabled = showDanmaku && !inPip,
                             opacity = settings.danmakuOpacity,
                             speedFactor = settings.danmakuSpeed,
                             fontScale = settings.danmakuFontScale,
@@ -381,7 +387,7 @@ fun BiliPlayerScreen(
                     }
 
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = longPressBoosting,
+                        visible = longPressBoosting && !inPip,
                         enter = fadeIn(),
                         exit = fadeOut(),
                         modifier = Modifier
@@ -416,7 +422,7 @@ fun BiliPlayerScreen(
                         )
                     }
 
-                    if (!isPlaying && !loading && error == null) {
+                    if (!inPip && !isPlaying && !loading && error == null) {
                         SoftLightSurface(
                             shape = CircleShape,
                             onDarkMedia = true,
@@ -435,7 +441,7 @@ fun BiliPlayerScreen(
                         }
                     }
 
-                    if (controls.visible && !landscapeWatch) {
+                    if (controls.visible && !landscapeWatch && !inPip) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -460,6 +466,10 @@ fun BiliPlayerScreen(
                         }
 
                         val dockMenuActions = buildList {
+                            if (enterPip != null) add(DockMenuAction("画中画", Icons.Default.PictureInPictureAlt) {
+                                menuExpanded = false
+                                enterPip()
+                            })
                             add(
                                 DockMenuAction(
                                     label = "-10s",
@@ -540,56 +550,30 @@ fun BiliPlayerScreen(
             onFavorite = { interact(d.video, "favorite", !relation.favorited) },
             onTriple = { interact(d.video, "triple") },
             onWatchLater = { interact(d.video, "watch_later", relation.watchLater != true) },
-            onComments = showVideoComments.takeUnless { landscapeWatch && sidebarVisible }
+            onComments = showVideoComments.takeUnless { landscapeWatch && sidebarVisible },
+            onShare = {
+                val part = if (currentPageIdx > 0) "?p=${currentPageIdx + 1}" else ""
+                val share = Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, "https://www.bilibili.com/video/$bvid/$part")
+                context.startActivity(Intent.createChooser(share, "分享视频"))
+            }
         )
     }
 
     BoxWithConstraints(modifier = containerMod) {
-        val sidebarWidth = minOf(350.dp, maxWidth * 0.34f)
+        val sidebarWidth = (maxWidth * 0.325f).coerceIn(235.dp, 520.dp)
+        val videoHeightLimit = maxHeight * 0.74f
         val currentDetail = detail
         Row(
             Modifier.fillMaxSize().then(
-                if (landscapeWatch) Modifier.padding(horizontal = 16.dp, vertical = 10.dp) else Modifier
+                if (landscapeWatch) Modifier.padding(end = 4.dp) else Modifier
             ),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
-                if (landscapeWatch) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        FloatingGlass(Modifier.size(36.dp), onMedia = false) {
-                            IconButton(onClick = onBack, modifier = Modifier.matchParentSize()) {
-                                Icon(Icons.Default.ArrowBackIosNew, "返回", Modifier.size(17.dp), tint = c.label)
-                            }
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(currentDetail?.video?.title ?: "B 站视频", color = c.label,
-                                style = MaterialTheme.typography.titleMedium, maxLines = 2,
-                                overflow = TextOverflow.Ellipsis)
-                            currentDetail?.video?.let { video ->
-                                val stats = listOf(
-                                    "${formatCount(video.view)} 播放",
-                                    "${formatCount(video.danmaku)} 弹幕",
-                                    video.pubText
-                                ).filter(String::isNotBlank).joinToString("  ·  ")
-                                Text(stats, color = c.secondaryLabel, style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        if (currentDetail != null) {
-                            OutlinedButton(onClick = { sidebarVisible = !sidebarVisible }) {
-                                Text(if (sidebarVisible) "收起侧栏" else "展开侧栏")
-                            }
-                        }
-                    }
-                }
-
                 videoSurface(when {
-                    fullscreen -> Modifier.fillMaxSize()
-                    landscapeWatch -> Modifier.fillMaxWidth().weight(1f)
+                    videoOnly -> Modifier.fillMaxSize()
+                    landscapeWatch -> Modifier.fillMaxWidth().heightIn(max = videoHeightLimit).aspectRatio(16f / 9f)
                     else -> Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                 })
 
@@ -609,24 +593,46 @@ fun BiliPlayerScreen(
                             onMute = { muted = !muted },
                             onQuality = { showQualityPicker = true },
                             onSpeed = { showSpeedPicker = true },
-                            onFullscreen = { setFullscreenMode(true) }
+                            onFullscreen = { setFullscreenMode(true) },
+                            onBack = onBack,
+                            onOpenSidebar = if (!sidebarVisible && currentDetail != null) ({ sidebarVisible = true }) else null,
+                            onPip = enterPip
                         )
                     }
                     if (currentDetail != null) {
-                        Spacer(Modifier.height(6.dp))
-                        if (currentDetail.video.desc.isNotBlank() && currentDetail.video.desc.trim() != "-") {
-                            Text(currentDetail.video.desc, color = c.secondaryLabel,
-                                style = MaterialTheme.typography.bodySmall, maxLines = 2,
-                                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 8.dp))
-                        }
-                        videoActions(currentDetail)
-                        toastMsg?.let {
-                            Text(it, color = c.accent, style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.padding(top = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            item {
+                                val video = currentDetail.video
+                                Row(verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AsyncImage(CoreManager.imageUrl("bili", video.avatar), null,
+                                        Modifier.size(36.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+                                    Text(video.author.ifBlank { "UP 主" }, color = c.accent,
+                                        style = MaterialTheme.typography.titleSmall, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis)
+                                }
+                                videoActions(currentDetail)
+                                Text(video.title, color = c.label, style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(listOf("${formatCount(video.view)} 播放", "${formatCount(video.danmaku)} 弹幕",
+                                    video.pubText).filter(String::isNotBlank).joinToString("  ·  "),
+                                    color = c.secondaryLabel, style = MaterialTheme.typography.labelSmall)
+                            }
+                            val description = currentDetail.video.desc.trim().takeUnless { it == "-" }.orEmpty()
+                            if (description.isNotEmpty()) item {
+                                Text(description, color = c.secondaryLabel, style = MaterialTheme.typography.bodySmall)
+                            }
+                            toastMsg?.let { message ->
+                                item { Text(message, color = c.accent, style = MaterialTheme.typography.labelMedium) }
+                            }
                         }
                     }
                 }
-                if (!fullscreen && !landscapeWatch) {
+                if (!videoOnly && !landscapeWatch) {
                     val d = detail
                     if (d != null) {
                         LazyColumn(
@@ -774,7 +780,7 @@ fun BiliPlayerScreen(
                 )
             }
         }
-        if (showQualityPicker && qualities.isNotEmpty()) {
+        if (!inPip && showQualityPicker && qualities.isNotEmpty()) {
             SoftLightOptionOverlay(
                 title = "选择视频清晰度",
                 options = qualities.map { opt ->
@@ -795,7 +801,7 @@ fun BiliPlayerScreen(
             )
         }
 
-        if (showSpeedPicker) {
+        if (!inPip && showSpeedPicker) {
             SoftLightOptionOverlay(
                 title = "选择播放倍速",
                 options = BILI_SPEED_OPTIONS.map { sp -> "${sp}x" to (sp == speed) },
@@ -807,7 +813,7 @@ fun BiliPlayerScreen(
             )
         }
         val commentVideo = detail?.video
-        if (!landscapeWatch && showComments && commentVideo != null) {
+        if (!inPip && !landscapeWatch && showComments && commentVideo != null) {
             comments(commentVideo, playbackCommentsPanel(sidePanel = fullscreen), false)
         }
     }
@@ -844,7 +850,10 @@ private fun BiliWatchControls(
     onMute: () -> Unit,
     onQuality: () -> Unit,
     onSpeed: () -> Unit,
-    onFullscreen: () -> Unit
+    onFullscreen: () -> Unit,
+    onBack: () -> Unit,
+    onOpenSidebar: (() -> Unit)?,
+    onPip: (() -> Unit)?
 ) {
     val c = LocalCupertinoColors.current
     Column(Modifier.fillMaxWidth()) {
@@ -853,6 +862,9 @@ private fun BiliWatchControls(
                 barTouchHeight = 20.dp, trackColor = c.secondaryLabel.copy(alpha = 0.38f))
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Default.ArrowBackIosNew, "返回", modifier = Modifier.size(16.dp))
+            }
             IconButton(onClick = onPlay, modifier = Modifier.size(38.dp)) {
                 Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                     if (playing) "暂停" else "播放")
@@ -879,6 +891,10 @@ private fun BiliWatchControls(
             IconButton(onClick = onFullscreen, modifier = Modifier.size(42.dp)) {
                 Icon(Icons.Default.Fullscreen, "全屏", modifier = Modifier.size(21.dp))
             }
+            if (onPip != null) IconButton(onClick = onPip, modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Default.PictureInPictureAlt, "画中画", modifier = Modifier.size(21.dp))
+            }
+            if (onOpenSidebar != null) TextButton(onClick = onOpenSidebar) { Text("侧栏") }
         }
     }
 }
@@ -894,7 +910,8 @@ private fun BiliVideoActions(
     onFavorite: () -> Unit,
     onTriple: () -> Unit,
     onWatchLater: () -> Unit,
-    onComments: (() -> Unit)?
+    onComments: (() -> Unit)?,
+    onShare: () -> Unit
 ) {
     val c = LocalCupertinoColors.current
     val video = detail.video
@@ -941,6 +958,7 @@ private fun BiliVideoActions(
             if (later) "从稍后再看移除" else "加入稍后再看",
             if (later) "已加稍后再看" else "稍后再看", later, enabled, onWatchLater
         )
+        BiliIconAction(Icons.Default.Share, "分享视频", "分享", false, true, onShare)
         if (onComments != null) {
             BiliIconAction(Icons.Default.ChatBubbleOutline, "评论", formatCount(video.reply), false, true, onComments)
         }

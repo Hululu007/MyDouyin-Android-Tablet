@@ -57,6 +57,12 @@ internal fun DouyinAuthorScreen(
     val colors = LocalCupertinoColors.current
     val authorId = video.authorId
     var section by rememberSaveable(authorId) { mutableStateOf("") }
+    val workQueue = LocalDouyinWorkQueue.current?.value
+    val interactionRevision = if (own) when (section) {
+        "liked" -> workQueue?.revision(dev.margbug.mydouyin.core.DouyinWorkAction.LIKE)
+        "collected" -> workQueue?.revision(dev.margbug.mydouyin.core.DouyinWorkAction.COLLECT)
+        else -> null
+    } else null
     val profileUri = remember(authorId) {
         Uri.Builder().scheme("https").authority("www.douyin.com")
             .appendPath("user").appendPath(authorId).build()
@@ -68,7 +74,7 @@ internal fun DouyinAuthorScreen(
     var loadError by remember(authorId, section) { mutableStateOf<String?>(null) }
     var externalFailed by remember(authorId) { mutableStateOf(false) }
     var generation by remember(authorId) { mutableIntStateOf(0) }
-    var nextRequest by remember(authorId, section) { mutableStateOf<String?>(null) }
+    var nextRequest by remember(authorId, section, interactionRevision) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(authorId) {
         profile = try {
@@ -94,7 +100,7 @@ internal fun DouyinAuthorScreen(
             loading = false
         }
     }
-    LaunchedEffect(authorId, section, generation, nextRequest) { fetchPosts(nextRequest.orEmpty()) }
+    LaunchedEffect(authorId, section, generation, nextRequest, interactionRevision) { fetchPosts(nextRequest.orEmpty()) }
 
     Column(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding()) {
         Row(

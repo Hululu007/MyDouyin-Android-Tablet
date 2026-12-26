@@ -143,6 +143,9 @@ fun MainShell(
         }
     }
     val douyinSignedIn = activeMode == AppMode.DOUYIN && account != null
+    val douyinWorkQueue = remember(accountRevision, account?.profile?.takeIf { douyinSignedIn }) {
+        mutableStateOf(dev.margbug.mydouyin.core.DouyinWorkQueue())
+    }
     LaunchedEffect(douyinSignedIn, coreState, douyinInbox) {
         if (!douyinSignedIn) unreadNotices = 0
         if (!douyinSignedIn || coreState !is CoreState.Ready) return@LaunchedEffect
@@ -351,6 +354,7 @@ fun MainShell(
 
         CompositionLocalProvider(
             LocalDouyinSignedIn provides douyinSignedIn,
+            LocalDouyinWorkQueue provides douyinWorkQueue,
             LocalOpenDouyinLogin provides {
                 douyinInbox = null
                 overlay = OverlayRoute.DouyinLogin
@@ -509,7 +513,12 @@ fun MainShell(
                                             }
                                         )
                                     }
-                                } else PlatformVideoPlayer(ov.card, historyScope = scope, onBack = { overlay = ov.returnTo })
+                                } else key(ov.card.source, ov.card.id) {
+                                    PlatformVideoPlayer(ov.card, settings, historyScope = scope,
+                                        onBack = { overlay = ov.returnTo },
+                                        onOpenRelated = { overlay = OverlayRoute.PlatformPlayer(it, ov) },
+                                        onLogin = { loginMode = videoMode })
+                                }
                             }
                             OverlayRoute.None -> {
                                 var switcherOpen by remember { mutableStateOf(false) }
@@ -525,7 +534,7 @@ fun MainShell(
                                     val showNavigation = !settings.autoHidePlaybackControls || activeControls?.visible != false
                                     val navigationInput = activeControls?.let { Modifier.observePlaybackControls(it) } ?: Modifier
                                     val contentInsets = when {
-                                        playingFeed -> Modifier
+                                        pictureInPicture || playingFeed -> Modifier
                                         showTabletChrome -> Modifier.statusBarsPadding().navigationBarsPadding().padding(
                                             start = TabletRailGutter,
                                             top = DesktopHeaderHeight,
@@ -779,6 +788,31 @@ fun MainShell(
                                 }
                             }
                         }
+                    }
+                }
+                val work = douyinWorkQueue.value.active
+                if (coreState is CoreState.Ready && douyinSignedIn && !pictureInPicture && work != null) {
+                    key(douyinWorkQueue) {
+                        DouyinWorkEngagementHost(
+                            task = work,
+                            onDone = { confirmed ->
+                                douyinWorkQueue.value = douyinWorkQueue.value.succeed(work.token, confirmed)
+                            },
+                            onError = { error, verificationShown ->
+                                if (douyinWorkQueue.value.active?.token == work.token) {
+                                    val needsLogin = error is dev.margbug.mydouyin.core.DouyinCommentLoginRequired
+                                    douyinWorkQueue.value = douyinWorkQueue.value.fail(work.token, needsLogin || verificationShown)
+                                    if (needsLogin) overlay = OverlayRoute.DouyinLogin
+                                    Toast.makeText(context, error.message ?: "抖音未确认${work.request.label}", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onCancel = {
+                                if (douyinWorkQueue.value.active?.token == work.token) {
+                                    douyinWorkQueue.value = douyinWorkQueue.value.fail(work.token, clearQueue = true)
+                                    Toast.makeText(context, "已取消验证，待提交的互动已撤回", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        )
                     }
                 }
             }

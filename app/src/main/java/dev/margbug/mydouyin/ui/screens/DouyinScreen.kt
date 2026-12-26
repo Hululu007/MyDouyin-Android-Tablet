@@ -1,13 +1,9 @@
 package dev.margbug.mydouyin.ui.screens
 
-import android.app.Activity
-import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.ActivityInfo
-import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
-import android.util.Rational
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
@@ -74,6 +70,9 @@ import androidx.lifecycle.compose.currentStateAsState
 import coil3.compose.AsyncImage
 import dev.margbug.mydouyin.core.CoreManager
 import dev.margbug.mydouyin.core.DouyinWebBridge
+import dev.margbug.mydouyin.core.DouyinCommentLoginRequired
+import dev.margbug.mydouyin.core.DouyinWorkAction
+import dev.margbug.mydouyin.core.DouyinWorkQueue
 import dev.margbug.mydouyin.data.AppSettings
 import dev.margbug.mydouyin.data.CoreRepository
 import dev.margbug.mydouyin.data.model.DanmakuItem
@@ -108,22 +107,7 @@ import kotlinx.coroutines.launch
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
 private const val DANMAKU_WINDOW_MS = 32_000L
 internal val LocalDouyinSpeedChange = compositionLocalOf<(Float) -> Unit> { {} }
-
-private fun enterDouyinPictureInPicture(activity: Activity, width: Int, height: Int) {
-    val ratio = if (width <= 0 || height <= 0) Rational(16, 9) else {
-        // Android accepts ratios from 1:2.39 to 2.39:1 for regular PiP.
-        val aspect = width.toDouble() / height
-        when {
-            aspect < 100.0 / 239 -> Rational(100, 239)
-            aspect > 239.0 / 100 -> Rational(239, 100)
-            else -> Rational(width, height)
-        }
-    }
-    val entered = runCatching {
-        activity.enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).build())
-    }.getOrDefault(false)
-    if (!entered) activity.toast("系统暂时无法进入画中画")
-}
+internal val LocalDouyinWorkQueue = compositionLocalOf<MutableState<DouyinWorkQueue>?> { null }
 
 private data class PendingDouyinReply(val request: DouyinReplyRequest, val result: CompletableDeferred<CommentsResponse?>)
 
@@ -736,9 +720,8 @@ private fun DouyinVideoPage(
     var replyVerification by remember(video.id) { mutableStateOf<PendingDouyinReply?>(null) }
     var preferWebReplies by remember(video.id) { mutableStateOf(false) }
     var playError by remember(video.id) { mutableStateOf<String?>(null) }
-    var localLiked by remember(video.id) { mutableStateOf(false) }
-    val collections = remember(context) { context.getSharedPreferences("local_collections", android.content.Context.MODE_PRIVATE) }
-    var localCollected by remember(video.id) { mutableStateOf(collections.getBoolean(video.id, false)) }
+    val workQueue = LocalDouyinWorkQueue.current
+    val workState = if (signedIn) workQueue?.value else null
     var listenOnly by remember(video.id) { mutableStateOf(false) }
     var zoom by remember { mutableStateOf(false) }
     var muted by remember { mutableStateOf(false) }
@@ -770,10 +753,8 @@ private fun DouyinVideoPage(
     val canPreload = prepareNext && lifecycleState.isAtLeast(Lifecycle.State.RESUMED) &&
         !video.isLive && !video.isAlbum
     val tabletPlayer = LocalTabletLayout.current && !widescreenMode
-    val enterPip: (() -> Unit)? = activity
-        ?.takeIf { isActive && !inPip && !video.isAlbum && !listenOnly && proxyUrl != null &&
-            playError == null && it.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
-        ?.let { host -> { enterDouyinPictureInPicture(host, videoWidth, videoHeight) } }
+    val enterPip = playbackPictureInPicture(isActive && !video.isAlbum && !listenOnly && proxyUrl != null &&
+        playError == null && workState?.active == null, videoWidth, videoHeight)
     val mediaHaze = remember { HazeState() }
     val shareLink = remember(video.id, video.isLive, liveWebRid, video.isAlbum) {
         val id = if (video.isLive) liveWebRid else video.id
@@ -810,12 +791,28 @@ private fun DouyinVideoPage(
                 action()
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (required: DouyinCommentLoginRequired) {
+                login?.invoke()
+                context.toast(required.message.orEmpty())
             } catch (failure: Exception) {
                 context.toast(failure.message ?: "暂时无法完成操作")
             } finally {
                 writingFeedback = false
             }
         }
+    }
+
+    fun toggleEngagement(action: DouyinWorkAction) {
+        if (!isActive) return
+        if (!signedIn) {
+            login?.invoke()
+            return
+        }
+        if (video.id.isEmpty() || video.id.any { it !in '0'..'9' }) {
+            context.toast("作品 ID 无效")
+            return
+        }
+        workQueue?.let { it.value = it.value.toggle(video.id, video.isAlbum, action) }
     }
 
     LaunchedEffect(isActive) {
@@ -1287,19 +1284,16 @@ private fun DouyinVideoPage(
                                 onOpenAuthor = if (video.authorId.isNotBlank() && openAuthor != null) {
                                     { followRequested -> openAuthor(video, followRequested) }
                                 } else null,
-                                localLiked = localLiked,
-                                onLike = { localLiked = !localLiked },
+                                liked = workState?.selected(video.id, DouyinWorkAction.LIKE) == true,
+                                onLike = { toggleEngagement(DouyinWorkAction.LIKE) },
                                 onComments = {
                                     if (video.isLive) showLiveChat = !showLiveChat else panelTab = PanelTab.COMMENTS
                                 },
                                 onShare = if (shareLink != null) ({ showShare = true }) else null,
-                                onCollect = if (tabletPlayer && !video.isLive && video.id.isNotBlank()) {
-                                    {
-                                        localCollected = !localCollected
-                                        collections.edit().putBoolean(video.id, localCollected).apply()
-                                    }
+                                onCollect = if (!video.isLive && video.id.isNotBlank()) {
+                                    { toggleEngagement(DouyinWorkAction.COLLECT) }
                                 } else null,
-                                collected = localCollected,
+                                collected = workState?.selected(video.id, DouyinWorkAction.COLLECT) == true,
                                 onListen = if (tabletPlayer && !video.isAlbum) ({ listenOnly = !listenOnly }) else null,
                                 listening = listenOnly,
                                 onMore = if (shareLink != null) ({ showMore = true }) else null,
@@ -1607,6 +1601,7 @@ internal fun DouyinFullScreenSinglePlayer(
     }
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 internal fun DouyinLivePlayerOverlay(
     repo: CoreRepository,
@@ -1640,10 +1635,7 @@ internal fun DouyinLivePlayerOverlay(
     val liveControls = rememberPlaybackControls(room.id, showQualityPicker)
     var videoWidth by remember(room.id) { mutableIntStateOf(room.width) }
     var videoHeight by remember(room.id) { mutableIntStateOf(room.height) }
-    val enterPip: (() -> Unit)? = activity
-        ?.takeIf { !inPip && proxyUrl != null && err == null &&
-            it.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
-        ?.let { host -> { enterDouyinPictureInPicture(host, videoWidth, videoHeight) } }
+    val enterPip = playbackPictureInPicture(proxyUrl != null && err == null, videoWidth, videoHeight)
 
     fun setFullscreen(enabled: Boolean) {
         fullscreen = enabled

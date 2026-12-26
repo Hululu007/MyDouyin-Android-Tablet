@@ -33,7 +33,7 @@ internal object DouyinWebBridge {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
     private const val pageReady =
         "location.origin === 'https://www.douyin.com' && document.readyState === 'complete' && innerWidth > 0 && innerHeight > 0"
-    private val challengePresent = """
+    internal val challengePresent = """
         [...document.querySelectorAll('.captcha_verify_container, .vc-captcha-verify-container, #secsdk-captcha-drag-wrapper, iframe[src*="/verifycenter/captcha/"], #vc_captcha_wrapper, .second-verify-mask, .vc-second-valid-mask')]
           .some(el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible')
     """.trimIndent()
@@ -215,7 +215,7 @@ internal object DouyinWebBridge {
             val message = parsed.optCleanString("status_msg").take(100)
             if (status == 8) throw DouyinCommentLoginRequired()
             if (status == 2483 || message.contains("验证")) {
-                throw DouyinReplyVerification(message.ifBlank { "抖音拒绝了这次回复（$status）" })
+                throw DouyinReplyVerification(message.ifBlank { "请在抖音页面完成账号验证后重试（$status）" })
             }
             check(status == 0) { message.ifBlank { "抖音未接受操作（$status）" } }
             parsed
@@ -223,7 +223,7 @@ internal object DouyinWebBridge {
         if (browser == null) withOfficialPage(context, action = perform) else withContext(Dispatchers.Main) { perform(browser) }
     }
 
-    private fun hasOfficialSession(): Boolean =
+    internal fun hasOfficialSession(): Boolean =
         CookieManager.getInstance().getCookie(accountPage).orEmpty().split(';').any { cookie ->
             cookie.substringBefore('=').trim() in setOf("sessionid", "sessionid_ss") &&
                 cookie.substringAfter('=', "").isNotBlank()
@@ -344,7 +344,7 @@ internal object DouyinWebBridge {
         return parseRepliesJson(body, cursor)
     }
 
-    private suspend fun evaluate(view: WebView, script: String): String = suspendCancellableCoroutine { call ->
+    internal suspend fun evaluate(view: WebView, script: String): String = suspendCancellableCoroutine { call ->
         view.evaluateJavascript(script) { if (call.isActive) call.resume(it.orEmpty()) }
     }
 

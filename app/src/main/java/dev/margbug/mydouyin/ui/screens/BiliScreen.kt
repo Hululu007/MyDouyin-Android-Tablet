@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBackIosNew
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -469,11 +470,15 @@ private fun BiliLiveOverlay(
 ) {
     val c = LocalCupertinoColors.current
     val activity = LocalActivity.current
+    val inPip = LocalPlatformPictureInPicture.current
     var fullscreen by remember { mutableStateOf(false) }
     var isPlaying by remember(room.roomId) { mutableStateOf(true) }
     var proxyUrl by remember(room.roomId) { mutableStateOf<String?>(null) }
     var routeId by remember(room.roomId) { mutableStateOf("") }
     var err by remember(room.roomId) { mutableStateOf<String?>(null) }
+    var videoWidth by remember(room.roomId) { mutableIntStateOf(16) }
+    var videoHeight by remember(room.roomId) { mutableIntStateOf(9) }
+    val enterPip = playbackPictureInPicture(proxyUrl != null && err == null, videoWidth, videoHeight)
     var reloadTrigger by remember(room.roomId) { mutableIntStateOf(0) }
     val liveControls = rememberPlaybackControls(room.roomId)
 
@@ -549,6 +554,7 @@ private fun BiliLiveOverlay(
                     artworkUrl = CoreManager.imageUrl("bili", room.cover).orEmpty()
                 ),
                 onIsPlayingChanged = { isPlaying = it },
+                onVideoSizeChanged = { width, height -> videoWidth = width; videoHeight = height },
                 onError = { err = it },
                 modifier = Modifier.fillMaxSize()
             )
@@ -556,7 +562,7 @@ private fun BiliLiveOverlay(
             CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
         }
 
-        if (!isPlaying && err == null) {
+        if (!inPip && !isPlaying && err == null) {
             SoftLightSurface(
                 shape = CircleShape,
                 onDarkMedia = true,
@@ -571,7 +577,7 @@ private fun BiliLiveOverlay(
         }
 
         AnimatedVisibility(
-            visible = liveControls.visible,
+            visible = liveControls.visible && !inPip,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopStart)
@@ -595,6 +601,9 @@ private fun BiliLiveOverlay(
                         Text(room.title, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(room.uname, color = Color.White.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                     }
+                    if (enterPip != null) IconButton(onClick = enterPip) {
+                        Icon(Icons.Default.PictureInPictureAlt, "画中画", tint = Color.White)
+                    }
                     IconButton(onClick = { setFullscreen(!fullscreen) }) {
                         Icon(
                             imageVector = if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
@@ -606,7 +615,7 @@ private fun BiliLiveOverlay(
             }
         }
 
-        if (err != null) {
+        if (err != null && !inPip) {
             SoftLightSurface(
                 shape = RoundedCornerShape(16.dp),
                 onDarkMedia = true,

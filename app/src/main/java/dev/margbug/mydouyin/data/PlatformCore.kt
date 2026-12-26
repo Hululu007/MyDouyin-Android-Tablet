@@ -2,6 +2,7 @@ package dev.margbug.mydouyin.data
 
 import android.content.Context
 import dev.margbug.mydouyin.core.PlatformWebBridge
+import dev.margbug.mydouyin.data.model.DanmakuItem
 import dev.margbug.mydouyin.tv.core.CoreBridge
 import java.io.IOException
 import java.net.Proxy
@@ -52,7 +53,10 @@ data class PlatformCard(
     val authorId: String = "",
     val progressSec: Long = 0,
     val badge: String = "",
-    val durationSec: Long = 0
+    val durationSec: Long = 0,
+    val score: String = "",
+    val episode: Int = 0,
+    val totalEpisodes: Int = 0
 )
 
 @Serializable
@@ -96,7 +100,7 @@ data class PlatformAuthCode(
 data class PlatformAuthPoll(val status: String, val account: String = "", val message: String = "")
 
 @Serializable
-data class PlatformEpisode(val index: Int, val id: String = "", val title: String = "")
+data class PlatformEpisode(val index: Int, val id: String = "", val title: String = "", val ref: Long = 0)
 
 @Serializable
 data class PlatformRoute(val id: String, val name: String = "", val episodes: List<PlatformEpisode> = emptyList())
@@ -109,7 +113,11 @@ data class PlatformDetail(
     val related: List<PlatformCard> = emptyList(),
     val resumePositionSec: Long = 0,
     val resumeEpisodeIndex: Int = 0,
-    val followed: Boolean = false
+    val followed: Boolean = false,
+    val collected: Boolean = false,
+    val year: String = "",
+    val area: String = "",
+    val tags: List<String> = emptyList()
 )
 
 @Serializable
@@ -138,6 +146,16 @@ data class PlatformQuality(val id: String, val label: String, val active: Boolea
 data class PlatformSubtitle(val id: String, val label: String, val lang: String = "", val url: String, val format: String = "")
 
 @Serializable
+private data class PlatformDanmakuResponse(val items: List<PlatformDanmakuItem> = emptyList())
+
+@Serializable
+private data class PlatformDanmakuItem(
+    val timeSec: Double, val text: String, val color: String = "", val mode: Int = 1
+)
+
+internal const val PLATFORM_DANMAKU_SEGMENT_MS = 6 * 60 * 1_000L
+
+@Serializable
 data class PlatformActions(
     val liked: Boolean = false,
     val collected: Boolean = false,
@@ -158,6 +176,7 @@ data class PlatformPlayback(
     val subtitle: String = "",
     val qualities: List<PlatformQuality> = emptyList(),
     val subtitles: List<PlatformSubtitle> = emptyList(),
+    val currentEpisodeIndex: Int? = null,
     val actions: PlatformActions = PlatformActions()
 )
 
@@ -199,7 +218,9 @@ private data class PlatformProgress(
     val positionSec: Long,
     val durationSec: Long,
     val finished: Boolean,
-    val card: PlatformCard
+    val card: PlatformCard,
+    val episodeIndex: Int = 0,
+    val ref: Long = 0
 )
 
 @Serializable
@@ -208,7 +229,7 @@ private data class PlatformInteraction(
 )
 
 @Serializable
-internal data class PlatformSubscription(val id: String, val name: String = "")
+internal data class PlatformSubscription(val id: String, val name: String = "", val url: String = "")
 
 @Serializable
 private data class PlatformSubscriptions(
@@ -321,15 +342,27 @@ internal class PlatformCore private constructor(context: Context, endpoint: Plat
         get(url("modes", card.source, "comments").addQueryParameter("id", card.id).addQueryParameter("cursor", cursor),
             webSource = card.source.takeIf { it == "tiktok" })
 
+    suspend fun danmaku(card: PlatformCard, episode: Int, segment: Int): List<DanmakuItem> =
+        get<PlatformDanmakuResponse>(url("danmaku").addQueryParameter("source", card.source)
+            .addQueryParameter("id", card.id).addQueryParameter("ep", episode.toString())
+            .addQueryParameter("seg", segment.toString())).items.mapIndexedNotNull { i, item ->
+            if (item.text.isBlank() || !item.timeSec.isFinite() || item.timeSec < 0) return@mapIndexedNotNull null
+            DanmakuItem(id = "$episode:$segment:$i", atMs = (item.timeSec * 1_000).toLong(),
+                mode = item.mode, color = item.color.removePrefix("#").toLongOrNull(16) ?: 0xFFFFFF,
+                text = item.text)
+        }
+
     suspend fun history(source: String): List<PlatformCard> =
         get<PlatformHistory>(url("hub", "history").addQueryParameter("limit", "200"))
             .items.filter { it.source == source }
 
-    suspend fun recordProgress(card: PlatformCard, sessionId: String, positionMs: Long, durationMs: Long) {
+    suspend fun recordProgress(card: PlatformCard, sessionId: String, positionMs: Long, durationMs: Long,
+        episode: PlatformEpisode? = null
+    ) {
         val position = positionMs / 1_000
         val duration = durationMs / 1_000
         val progress = PlatformProgress(sessionId, card.source, card.id, position, duration,
-            duration > 0 && position >= duration - 2, card)
+            duration > 0 && position >= duration - 2, card, episode?.index ?: 0, episode?.ref ?: 0)
         request(url("play", "progress"), json.encodeToString(progress))
     }
 
@@ -345,7 +378,20 @@ internal class PlatformCore private constructor(context: Context, endpoint: Plat
 
     suspend fun addSubscription(name: String, address: String) {
         val parsed = address.toHttpUrlOrNull() ?: throw IOException("请输入有效的 HTTP 或 HTTPS 订阅地址")
-        request(url("tvbox", "sources"), json.encodeToString(mapOf("kind" to "sub", "name" to name, "url" to parsed.toString())))
+        addSubscriptionToCore(name, parsed.toString())
+    }
+
+    suspend fun activateBuiltInSubscription() = subscriptionsLock.withLock {
+        val (subscriptions, active) = subscriptions()
+        val existing = subscriptions.firstOrNull { it.url == BUILT_IN_TVBOX_URL }
+        when {
+            existing == null -> addSubscriptionToCore(BUILT_IN_TVBOX_NAME, BUILT_IN_TVBOX_URL)
+            existing.id != active -> activateSubscription(existing.id)
+        }
+    }
+
+    private suspend fun addSubscriptionToCore(name: String, address: String) {
+        request(url("tvbox", "sources"), json.encodeToString(mapOf("kind" to "sub", "name" to name, "url" to address)))
     }
 
     suspend fun activateSubscription(id: String) {
@@ -447,6 +493,9 @@ internal class PlatformCore private constructor(context: Context, endpoint: Plat
     }
 
     companion object {
+        const val BUILT_IN_TVBOX_URL = "builtin://cineflow"
+        const val BUILT_IN_TVBOX_NAME = "CineFlow 内置源"
+        private val subscriptionsLock = Mutex()
         private val json = Json {
             ignoreUnknownKeys = true
             coerceInputValues = true

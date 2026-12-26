@@ -70,6 +70,7 @@ fun HongguoPlayerScreen(
 ) {
     val c = LocalCupertinoColors.current
     val context = LocalContext.current
+    val inPip = LocalPlatformPictureInPicture.current
     val activity = context as? Activity
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -167,6 +168,7 @@ fun HongguoPlayerScreen(
 
                     VerticalPager(
                         state = pagerState,
+                        userScrollEnabled = !inPip,
                         beyondViewportPageCount = 1,
                         modifier = Modifier.fillMaxSize()
                     ) { page ->
@@ -201,7 +203,7 @@ fun HongguoPlayerScreen(
                         )
                     }
 
-                    if (showEpisodesSheet) {
+                    if (showEpisodesSheet && !inPip) {
                         val currentEp = eps.getOrNull(activePageIndex)
                         val epGridState = rememberLazyGridState(
                             initialFirstVisibleItemIndex = (activePageIndex - 4).coerceAtLeast(0)
@@ -256,7 +258,7 @@ fun HongguoPlayerScreen(
                 }
             }
             val commentEpId = activeCommentEpId
-            if (commentEpId != null) {
+            if (commentEpId != null && !inPip) {
                 CommentsSheet(
                     title = "短剧评论",
                     imageSrc = "hg",
@@ -297,6 +299,7 @@ private fun HongguoEpisodePage(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val clock = remember(episode.id) { PlaybackClock() }
+    val inPip = LocalPlatformPictureInPicture.current
 
     var proxyUrl by remember(episode.id) { mutableStateOf<String?>(null) }
     var routeId by remember(episode.id) { mutableStateOf("") }
@@ -314,6 +317,8 @@ private fun HongguoEpisodePage(
     var videoHeight by remember(episode.id) { mutableIntStateOf(0) }
     var loadingStream by remember(episode.id) { mutableStateOf(false) }
     var errMsg by remember(episode.id) { mutableStateOf<String?>(null) }
+    val enterPip = playbackPictureInPicture(isActive && proxyUrl != null && errMsg == null,
+        videoWidth.takeIf { it > 0 } ?: 9, videoHeight.takeIf { it > 0 } ?: 16)
     var showQualityPicker by remember(episode.id) { mutableStateOf(false) }
     var showSpeedPicker by remember(episode.id) { mutableStateOf(false) }
 
@@ -455,7 +460,7 @@ private fun HongguoEpisodePage(
             DanmakuOverlay(
                 items = danmakuList,
                 clock = clock,
-                enabled = showDanmaku && isActive,
+                enabled = showDanmaku && isActive && !inPip,
                 opacity = settings.danmakuOpacity,
                 speedFactor = settings.danmakuSpeed,
                 fontScale = settings.danmakuFontScale,
@@ -469,7 +474,7 @@ private fun HongguoEpisodePage(
         }
 
         AnimatedVisibility(
-            visible = longPressBoosting,
+            visible = longPressBoosting && !inPip,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -493,7 +498,7 @@ private fun HongguoEpisodePage(
             CircularProgressIndicator(color = c.accent, modifier = Modifier.align(Alignment.Center))
         }
 
-        if (!isPlaying && !loadingStream && errMsg == null) {
+        if (!inPip && !isPlaying && !loadingStream && errMsg == null) {
             SoftLightSurface(
                 shape = CircleShape,
                 onDarkMedia = true,
@@ -507,7 +512,7 @@ private fun HongguoEpisodePage(
             }
         }
 
-        if (errMsg != null) {
+        if (errMsg != null && !inPip) {
             CupertinoGlassSurface(
                 shape = RoundedCornerShape(16.dp),
                 color = Color.Black.copy(alpha = 0.72f),
@@ -527,7 +532,7 @@ private fun HongguoEpisodePage(
 
         // Top HUD (toggles cleanly via showControls in both portrait AND landscape)
         AnimatedVisibility(
-            visible = controls.visible,
+            visible = controls.visible && !inPip,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -590,7 +595,7 @@ private fun HongguoEpisodePage(
 
         // Floating compact 3-piece dock at bottom (hides completely when showControls == false)
         AnimatedVisibility(
-            visible = controls.visible,
+            visible = controls.visible && !inPip,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -600,6 +605,10 @@ private fun HongguoEpisodePage(
                 .padding(horizontal = 14.dp, vertical = if (widescreenMode) 12.dp else 14.dp)
         ) {
             val actions = buildList {
+                if (enterPip != null) add(DockMenuAction("画中画", Icons.Default.PictureInPictureAlt) {
+                    menuExpanded = false
+                    enterPip()
+                })
                 if (qualities.isNotEmpty()) {
                     add(DockMenuAction(activeQuality.ifBlank { "画质" }, Icons.Default.HighQuality, active = true) {
                         menuExpanded = false
@@ -650,7 +659,7 @@ private fun HongguoEpisodePage(
             )
         }
 
-        if (showQualityPicker && qualities.isNotEmpty()) {
+        if (!inPip && showQualityPicker && qualities.isNotEmpty()) {
             SoftLightOptionOverlay(
                 title = "选择清晰度",
                 options = qualities.map { q -> q to (q == activeQuality) },
@@ -663,7 +672,7 @@ private fun HongguoEpisodePage(
             )
         }
 
-        if (showSpeedPicker) {
+        if (!inPip && showSpeedPicker) {
             SoftLightOptionOverlay(
                 title = "选择播放倍速",
                 options = HG_SPEED_OPTIONS.map { sp -> "${sp}x" to (sp == speed) },

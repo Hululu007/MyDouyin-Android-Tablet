@@ -2,6 +2,8 @@ package dev.margbug.mydouyin.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import dev.margbug.mydouyin.ui.components.detectPlaybackTaps
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -18,13 +20,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.margbug.mydouyin.data.*
+import dev.margbug.mydouyin.data.model.DanmakuItem
+import dev.margbug.mydouyin.ui.components.DanmakuOverlay
 import dev.margbug.mydouyin.ui.components.ExoVideoPlayer
+import dev.margbug.mydouyin.ui.components.PlaybackClock
 import dev.margbug.mydouyin.ui.components.formatDuration
 import dev.margbug.mydouyin.ui.components.observePlaybackControls
 import dev.margbug.mydouyin.ui.components.rememberPlaybackControls
@@ -280,19 +286,31 @@ internal fun PlatformConfiguration(mode: AppMode, onDismiss: () -> Unit, onSaved
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(when (mode) {
-            AppMode.TVBOX -> "TVBox 订阅"
+            AppMode.TVBOX -> "MyTV · TVBox 订阅"
             else -> "海外网络代理"
         }) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (subscription) {
-                    list.take(4).forEach { item ->
-                        TextButton(enabled = !busy && item.id != active, onClick = {
-                            perform {
-                                PlatformCore.get(context).activateSubscription(item.id)
-                                refreshSubscriptions()
-                            }
-                        }) { Text(item.name.ifBlank { item.id } + if (item.id == active) " · 已启用" else "") }
+                    val builtIn = list.firstOrNull { it.url == PlatformCore.BUILT_IN_TVBOX_URL }
+                    val builtInActive = builtIn != null && builtIn.id == active
+                    OutlinedButton(enabled = !busy && !builtInActive, onClick = {
+                        perform {
+                            PlatformCore.get(context).activateBuiltInSubscription()
+                            refreshSubscriptions()
+                        }
+                    }) {
+                        Text(PlatformCore.BUILT_IN_TVBOX_NAME + if (builtInActive) " · 已启用" else " · 启用")
+                    }
+                    Column(Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
+                        list.filterNot { it.url == PlatformCore.BUILT_IN_TVBOX_URL }.forEach { item ->
+                            TextButton(enabled = !busy && item.id != active, onClick = {
+                                perform {
+                                    PlatformCore.get(context).activateSubscription(item.id)
+                                    refreshSubscriptions()
+                                }
+                            }) { Text(item.name.ifBlank { item.id } + if (item.id == active) " · 已启用" else "") }
+                        }
                     }
                     OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("订阅名称（可选）") })
                 }
@@ -324,7 +342,14 @@ internal fun PlatformConfiguration(mode: AppMode, onDismiss: () -> Unit, onSaved
 }
 
 @Composable
-internal fun PlatformVideoPlayer(card: PlatformCard, historyScope: CoroutineScope, onBack: () -> Unit) {
+internal fun PlatformVideoPlayer(
+    card: PlatformCard,
+    settings: AppSettings,
+    historyScope: CoroutineScope,
+    onBack: () -> Unit,
+    onOpenRelated: (PlatformCard) -> Unit,
+    onLogin: () -> Unit
+) {
     val context = LocalContext.current
     val colors = LocalCupertinoColors.current
     val haze = remember { HazeState() }
@@ -343,39 +368,93 @@ internal fun PlatformVideoPlayer(card: PlatformCard, historyScope: CoroutineScop
     var resumeAfterQuality by remember(card) { mutableStateOf<Long?>(null) }
     var picker by remember(card) { mutableStateOf("") }
     var retry by remember(card) { mutableIntStateOf(0) }
+    var videoWidth by remember(card) { mutableIntStateOf(16) }
+    var videoHeight by remember(card) { mutableIntStateOf(9) }
+    var fullscreen by remember(card) { mutableStateOf(false) }
+    var sidebarVisible by remember(card) { mutableStateOf(true) }
+    var panelTab by remember(card) { mutableStateOf(RenrenWatchTab.EPISODES) }
+    var showDanmaku by remember(card) { mutableStateOf(settings.danmakuEnabled) }
+    var expandedDescription by remember(card) { mutableStateOf(false) }
+    var collected by remember(card) { mutableStateOf(false) }
+    var collectBusy by remember(card) { mutableStateOf(false) }
+    var collectError by remember(card) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val inPip = LocalPlatformPictureInPicture.current
+    val videoOnly = inPip || fullscreen
+    val enterPip = playbackPictureInPicture(playback != null && error == null, videoWidth, videoHeight)
     val controls = rememberPlaybackControls(card.id, picker.isNotEmpty())
     val route = detail?.routes?.getOrNull(routeIndex)
     val dongpian = card.source == AppMode.DONGPIAN.sourceId
+    val renren = card.source == AppMode.RENREN.sourceId
+    val clock = remember(card, routeIndex, episodeIndex) { PlaybackClock() }
+    val windows = remember(card, routeIndex, episodeIndex) { mutableStateMapOf<Int, List<DanmakuItem>>() }
+    val danmaku by remember(windows) { derivedStateOf { windows.toSortedMap().values.flatten() } }
+    var danmakuRetry by remember(windows) { mutableIntStateOf(0) }
+    var danmakuLoading by remember(windows) { mutableStateOf(false) }
+    var danmakuError by remember(windows) { mutableStateOf<String?>(null) }
+    val segment = (position.coerceAtLeast(0) / PLATFORM_DANMAKU_SEGMENT_MS).toInt()
+    val nextSegment = (position + 10_000L) / PLATFORM_DANMAKU_SEGMENT_MS
+    val wantDanmaku = renren && !inPip && (showDanmaku || (sidebarVisible && panelTab == RenrenWatchTab.DANMAKU))
+    val session = playback
+    LaunchedEffect(session, wantDanmaku, segment, nextSegment, danmakuRetry) {
+        val client = core ?: return@LaunchedEffect
+        if (session == null || !wantDanmaku || session.isLive) return@LaunchedEffect
+        val index = session.currentEpisodeIndex ?: route?.episodes?.getOrNull(episodeIndex)?.index ?: episodeIndex
+        val segments = buildList {
+            add(segment)
+            if (nextSegment > segment && (duration <= 0 || nextSegment * PLATFORM_DANMAKU_SEGMENT_MS < duration)) {
+                add(nextSegment.toInt())
+            }
+        }.filterNot { it in windows }
+        danmakuError = null
+        if (segments.isNotEmpty()) {
+            danmakuLoading = true
+            try {
+                for (window in segments) windows[window] = client.danmaku(card, index, window)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                danmakuError = failure.message ?: "弹幕加载失败"
+            } finally {
+                danmakuLoading = false
+            }
+        }
+    }
     val saveProgress by rememberUpdatedState(newValue = {
         val client = core
         val session = playback
         val at = position
         val length = duration
-        if (dongpian && client != null && session != null && !session.isLive && at >= 1_000L) {
-            historyScope.launch { runCatching { client.recordProgress(card, session.sessionId, at, length) } }
+        val episode = route?.episodes?.getOrNull(episodeIndex)
+        if ((dongpian || renren) && client != null && session != null && !session.isLive && at >= 1_000L) {
+            historyScope.launch { runCatching { client.recordProgress(card, session.sessionId, at, length, episode) } }
         }
     })
     DisposableEffect(card) { onDispose { saveProgress() } }
     LaunchedEffect(playback?.sessionId) {
-        if (!dongpian || playback == null) return@LaunchedEffect
+        if ((!dongpian && !renren) || playback == null) return@LaunchedEffect
         while (true) {
             delay(10_000L)
             if (isPlaying) saveProgress()
         }
     }
 
-    BackHandler(enabled = picker.isEmpty(), onBack = onBack)
+    BackHandler(enabled = picker.isEmpty()) {
+        if (fullscreen) fullscreen = false else onBack()
+    }
     LaunchedEffect(card, retry) {
         error = null
         try {
             val client = PlatformCore.get(context)
             // These sources resolve their own video details in /play and have no episode picker.
             detail = if (card.source == "youtube" || card.source == "tiktok") null else client.detail(card)
-            if (dongpian) {
+            if (dongpian || renren) {
                 val episodes = detail?.routes?.getOrNull(routeIndex)?.episodes.orEmpty()
                 if (episodeIndex !in episodes.indices || retry == 0) {
-                    episodeIndex = detail?.resumeEpisodeIndex?.takeIf { it in episodes.indices } ?: 0
+                    episodeIndex = if (renren && card.episode in 1..episodes.size) card.episode - 1
+                        else detail?.resumeEpisodeIndex?.takeIf { it in episodes.indices } ?: 0
                 }
+                if (renren) collected = detail?.collected == true
             }
             core = client
         } catch (cancelled: CancellationException) {
@@ -405,104 +484,210 @@ internal fun PlatformVideoPlayer(card: PlatformCard, historyScope: CoroutineScop
         }
     }
 
-    CompositionLocalProvider(LocalHazeState provides haze) {
-        Box(
-            Modifier.fillMaxSize().background(Color.Black).observePlaybackControls(controls)
-                .pointerInput(card.id, controls.autoHide) {
-                    detectPlaybackTaps(
-                        controls,
-                        onTogglePlayback = { isPlaying = !isPlaying }
-                    )
-                }
-        ) {
-            val session = playback
-            Box(Modifier.fillMaxSize().hazeSource(haze), contentAlignment = Alignment.Center) {
-                if (session != null) {
-                    ExoVideoPlayer(
-                        url = session.streamUrl,
-                        isPlayingRequested = isPlaying,
-                        speed = speed,
-                        repeatMode = Player.REPEAT_MODE_OFF,
-                        seekToMs = seek,
-                        initialPositionMs = position,
-                        useBackgroundService = false,
-                        requestHeaders = session.headers,
-                        streamMimeType = when (session.streamType.lowercase()) {
-                            "hls" -> MimeTypes.APPLICATION_M3U8
-                            "dash" -> MimeTypes.APPLICATION_MPD
-                            else -> null
-                        },
-                        onPositionUpdate = { at, length -> position = at; if (length > 0L) duration = length },
-                        onSeekConsumed = { seek = null },
-                        onError = { error = it },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else if (error == null) {
-                    CircularProgressIndicator(color = colors.accent)
-                }
+    fun selectEpisode(index: Int) {
+        if (episodeIndex == index || index !in route?.episodes.orEmpty().indices) return
+        saveProgress()
+        playback = null
+        episodeIndex = index
+        quality = ""
+        seek = null
+        position = 0L
+    }
+
+    fun toggleCollect() {
+        val client = core ?: return
+        if (collectBusy) return
+        collectBusy = true
+        collectError = null
+        scope.launch {
+            try {
+                if (!client.auth(card.source).signedIn) onLogin()
+                else collected = client.interact(card, "collect", !collected).collected
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                collectError = failure.message ?: "追剧操作失败"
+            } finally {
+                collectBusy = false
             }
-            GlassIconButton(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack,
-                Modifier.align(Alignment.TopStart).statusBarsPadding().padding(12.dp), tint = Color.White, onMedia = true)
-            if (error != null) {
-                Column(Modifier.align(Alignment.Center).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(error.orEmpty(), color = Color.White)
-                    TextButton(onClick = { core = null; playback = null; retry++ }) { Text("重试") }
+        }
+    }
+
+    val watchTheme = if (renren) darkColorScheme(primary = Color(0xFF75BAFF),
+        primaryContainer = Color(0xFF172D45), onPrimaryContainer = Color(0xFFD6EBFF),
+        surface = Color(0xFF0B0D11), surfaceContainer = Color(0xFF181B22)) else MaterialTheme.colorScheme
+    MaterialTheme(colorScheme = watchTheme) {
+        CompositionLocalProvider(LocalHazeState provides haze) {
+            BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)
+                .then(if (renren && !videoOnly) Modifier.safeDrawingPadding() else Modifier)) {
+                val wide = renren && !videoOnly && maxWidth >= 660.dp && maxWidth > maxHeight
+                val sideWidth = (maxWidth * 0.29f).coerceIn(265.dp, 420.dp)
+                val videoMaxHeight = maxHeight * if (wide) 0.82f else 0.47f
+                val showPanel = renren && !videoOnly && sidebarVisible && core != null
+                val panel: @Composable (Modifier) -> Unit = { modifier ->
+                    val client = core
+                    if (client != null) RenrenPlaybackPanel(client, card, detail, route, episodeIndex, panelTab,
+                        { panelTab = it }, ::selectEpisode, danmaku, danmakuLoading, danmakuError,
+                        { danmakuRetry++ }, { seek = it }, onOpenRelated, { sidebarVisible = false }, modifier)
                 }
-            }
-            if (controls.visible && session != null) {
-                Column(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))))
-                        .navigationBarsPadding().padding(12.dp)
-                ) {
-                    Text(card.title, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 2)
-                    Row {
-                        if ((detail?.routes?.size ?: 0) > 1) TextButton(onClick = { picker = "线路" }) { Text("线路", color = Color.White) }
-                        if ((route?.episodes?.size ?: 0) > 1) TextButton(onClick = { picker = "选集" }) { Text("选集", color = Color.White) }
-                        if (dongpian && session.qualities.size > 1) TextButton(onClick = { picker = "画质" }) {
-                            Text(session.qualities.firstOrNull { it.active }?.label ?: "画质", color = Color.White)
+                Row(Modifier.fillMaxSize().padding(horizontal = if (renren && !videoOnly) 8.dp else 0.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (wide) 10.dp else 0.dp)) {
+                    Column(Modifier.weight(1f).fillMaxHeight()) {
+                        if (renren && !videoOnly) {
+                            val video = detail?.card ?: card
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White) }
+                                Column(Modifier.weight(1f)) {
+                                    Text(video.title, color = Color.White, style = MaterialTheme.typography.titleLarge,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val metadata = (listOf(video.score.takeIf(String::isNotBlank)?.let { "★ $it" }.orEmpty(),
+                                        detail?.year.orEmpty(), detail?.area.orEmpty(), video.badge.ifBlank { video.subtitle }) +
+                                        detail?.tags.orEmpty()).filter(String::isNotBlank).distinct().joinToString(" · ")
+                                    if (metadata.isNotBlank()) Text(metadata, color = Color.LightGray,
+                                        style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (!sidebarVisible) TextButton(onClick = { sidebarVisible = true }) { Text("展开侧栏") }
+                            }
+                        }
+                        Box(
+                            (if (renren && !videoOnly) Modifier.fillMaxWidth().heightIn(max = videoMaxHeight).aspectRatio(16f / 9f)
+                                else Modifier.fillMaxWidth().weight(1f)).background(Color.Black).observePlaybackControls(controls)
+                                .pointerInput(card.id, controls.autoHide) {
+                                    detectPlaybackTaps(
+                                        controls,
+                                        onTogglePlayback = { isPlaying = !isPlaying }
+                                    )
+                                }
+                        ) {
+                            Box(Modifier.fillMaxSize().hazeSource(haze), contentAlignment = Alignment.Center) {
+                                if (session != null) {
+                                    ExoVideoPlayer(
+                                        url = session.streamUrl,
+                                        isPlayingRequested = isPlaying,
+                                        speed = speed,
+                                        repeatMode = Player.REPEAT_MODE_OFF,
+                                        seekToMs = seek,
+                                        initialPositionMs = position,
+                                        playbackClock = clock,
+                                        useBackgroundService = false,
+                                        requestHeaders = session.headers,
+                                        streamMimeType = when (session.streamType.lowercase()) {
+                                            "hls" -> MimeTypes.APPLICATION_M3U8
+                                            "dash" -> MimeTypes.APPLICATION_MPD
+                                            else -> null
+                                        },
+                                        onPositionUpdate = { at, length -> position = at; if (length > 0L) duration = length },
+                                        onVideoSizeChanged = { width, height -> videoWidth = width; videoHeight = height },
+                                        onSeekConsumed = { seek = null },
+                                        onError = { error = it },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else if (error == null) {
+                                    CircularProgressIndicator(color = colors.accent)
+                                }
+                                if (renren && !inPip) DanmakuOverlay(danmaku, clock, showDanmaku,
+                                    opacity = settings.danmakuOpacity, speedFactor = settings.danmakuSpeed,
+                                    fontScale = settings.danmakuFontScale, areaRatio = settings.danmakuAreaRatio)
+                            }
+                            if (!inPip && !renren && !fullscreen) GlassIconButton(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack,
+                                Modifier.align(Alignment.TopStart).statusBarsPadding().padding(12.dp), tint = Color.White, onMedia = true)
+                            if (error != null && !inPip) {
+                                Column(Modifier.align(Alignment.Center).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(error.orEmpty(), color = Color.White)
+                                    TextButton(onClick = { core = null; playback = null; retry++ }) { Text("重试") }
+                                }
+                            }
+                            if (!inPip && session != null && controls.visible && (!renren || fullscreen)) {
+                                Column(
+                                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))))
+                                        .navigationBarsPadding().padding(12.dp)
+                                ) {
+                                    Text(card.title, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 2)
+                                    Row {
+                                        if ((detail?.routes?.size ?: 0) > 1) TextButton(onClick = { picker = "线路" }) { Text("线路", color = Color.White) }
+                                        if ((route?.episodes?.size ?: 0) > 1) TextButton(onClick = { picker = "选集" }) { Text("选集", color = Color.White) }
+                                        if ((dongpian || renren) && session.qualities.size > 1) TextButton(onClick = { picker = "画质" }) {
+                                            Text(session.qualities.firstOrNull { it.active }?.label ?: "画质", color = Color.White)
+                                        }
+                                    }
+                                    FeedPlaybackDock(
+                                        isPlaying, position, if (card.isLive) 0L else duration, showDanmaku, speed, fullscreen,
+                                        onTogglePlay = { isPlaying = !isPlaying },
+                                        onSeek = { seek = it },
+                                        onToggleDanmaku = if (renren) ({ showDanmaku = !showDanmaku }) else null,
+                                        onSpeed = { picker = "倍速" },
+                                        onFullscreen = { fullscreen = !fullscreen },
+                                        onPictureInPicture = enterPip
+                                    )
+                                }
+                            }
+                        }
+                        if (renren && !videoOnly) {
+                            if (session != null) FeedPlaybackDock(isPlaying, position, if (session.isLive) 0L else duration,
+                                showDanmaku, speed, false, onTogglePlay = { isPlaying = !isPlaying },
+                                onSeek = { seek = it }, onToggleDanmaku = { showDanmaku = !showDanmaku },
+                                onSpeed = { picker = "倍速" }, onFullscreen = { fullscreen = true },
+                                onPictureInPicture = enterPip)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("已载入 ${danmaku.size} 条弹幕", Modifier.padding(start = 8.dp).weight(1f),
+                                    color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                                if ((detail?.routes?.size ?: 0) > 1) TextButton(onClick = { picker = "线路" }) { Text("线路") }
+                                if (session?.qualities.orEmpty().size > 1) TextButton(onClick = { picker = "画质" }) {
+                                    Text(session?.qualities?.firstOrNull { it.active }?.label ?: "画质")
+                                }
+                                TextButton(enabled = !collectBusy && core != null, onClick = ::toggleCollect) {
+                                    Text(if (collected) "已追剧" else "追剧收藏")
+                                }
+                            }
+                            collectError?.let { Text(it, color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp)) }
+                            val description = detail?.description.orEmpty()
+                            if (description.isNotBlank() && (wide || !showPanel)) {
+                                Column(Modifier.fillMaxWidth().heightIn(max = 100.dp).verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)) {
+                                    Text(description, color = Color.LightGray, style = MaterialTheme.typography.bodySmall,
+                                        maxLines = if (expandedDescription) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+                                    TextButton(onClick = { expandedDescription = !expandedDescription }) {
+                                        Text(if (expandedDescription) "收起简介" else "展开简介")
+                                    }
+                                }
+                            }
+                            if (showPanel && !wide) panel(Modifier.fillMaxWidth().weight(1f))
                         }
                     }
-                    FeedPlaybackDock(
-                        isPlaying, position, if (card.isLive) 0L else duration, false, speed, false,
-                        onTogglePlay = { isPlaying = !isPlaying },
-                        onSeek = { seek = it },
-                        onToggleDanmaku = null,
-                        onSpeed = { picker = "倍速" },
-                        onFullscreen = null
-                    )
+                    if (showPanel && wide) panel(Modifier.width(sideWidth).fillMaxHeight())
                 }
-            }
-            if (picker.isNotEmpty()) {
-                val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
-                val options = when (picker) {
-                    "线路" -> detail?.routes.orEmpty().mapIndexed { index, item -> item.name.ifBlank { "线路 ${index + 1}" } to (index == routeIndex) }
-                    "选集" -> route?.episodes.orEmpty().mapIndexed { index, item -> item.title.ifBlank { "第 ${index + 1} 集" } to (index == episodeIndex) }
-                    "画质" -> playback?.qualities.orEmpty().map { it.label to it.active }
-                    else -> speeds.map { "${it}×" to (it == speed) }
-                }
-                SoftLightOptionOverlay(picker, options, onSelect = { index ->
-                    when (picker) {
-                        "线路" -> if (routeIndex != index) {
-                            saveProgress()
-                            routeIndex = index
-                            episodeIndex = 0
-                            quality = ""
-                        }
-                        "选集" -> if (episodeIndex != index) {
-                            saveProgress()
-                            episodeIndex = index
-                            quality = ""
-                        }
-                        "画质" -> playback?.qualities?.getOrNull(index)?.takeUnless { it.active }?.let {
-                            resumeAfterQuality = position
-                            quality = it.id
-                        }
-                        else -> speed = speeds[index]
+                if (picker.isNotEmpty() && !inPip) {
+                    val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+                    val options = when (picker) {
+                        "线路" -> detail?.routes.orEmpty().mapIndexed { index, item -> item.name.ifBlank { "线路 ${index + 1}" } to (index == routeIndex) }
+                        "选集" -> route?.episodes.orEmpty().mapIndexed { index, item -> item.title.ifBlank { "第 ${index + 1} 集" } to (index == episodeIndex) }
+                        "画质" -> playback?.qualities.orEmpty().map { it.label to it.active }
+                        else -> speeds.map { "${it}×" to (it == speed) }
                     }
-                    picker = ""
-                    controls.reveal()
-                }, onDismiss = { picker = ""; controls.reveal() })
+                    SoftLightOptionOverlay(picker, options, onSelect = { index ->
+                        when (picker) {
+                            "线路" -> if (routeIndex != index) {
+                                saveProgress()
+                                playback = null
+                                routeIndex = index
+                                episodeIndex = 0
+                                quality = ""
+                                seek = null
+                                position = 0L
+                            }
+                            "选集" -> selectEpisode(index)
+                            "画质" -> playback?.qualities?.getOrNull(index)?.takeUnless { it.active }?.let {
+                                resumeAfterQuality = position
+                                quality = it.id
+                            }
+                            else -> speed = speeds[index]
+                        }
+                        picker = ""
+                        controls.reveal()
+                    }, onDismiss = { picker = ""; controls.reveal() })
+                }
             }
         }
     }

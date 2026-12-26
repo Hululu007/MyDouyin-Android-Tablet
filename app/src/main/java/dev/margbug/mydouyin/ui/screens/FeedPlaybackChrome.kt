@@ -420,13 +420,15 @@ internal fun FeedPlaybackDock(
 @Composable
 internal fun FeedActionsRail(
     video: DyVideo,
-    localLiked: Boolean,
+    liked: Boolean,
+    likeCount: Long = video.likes.toLong(),
     onLike: () -> Unit,
     onComments: () -> Unit,
     onShare: (() -> Unit)?,
     onOpenAuthor: ((followRequested: Boolean) -> Unit)? = null,
     onCollect: (() -> Unit)? = null,
     collected: Boolean = false,
+    collectCount: Long = video.collects.toLong(),
     onListen: (() -> Unit)? = null,
     listening: Boolean = false,
     onMore: (() -> Unit)? = null,
@@ -474,16 +476,16 @@ internal fun FeedActionsRail(
             } else {
                 FeedAction(
                     Icons.Default.Favorite,
-                    if (localLiked) "取消本地点赞" else "本地点赞",
-                    formatCount(video.likes.toLong() + if (localLiked) 1 else 0),
+                    if (liked) "取消点赞" else "点赞",
+                    formatCount(likeCount),
                     onLike,
-                    selected = localLiked
+                    selected = liked
                 )
                 FeedAction(Icons.AutoMirrored.Filled.Comment, "打开评论", formatCount(video.comments.toLong()), onComments)
             }
             if (onCollect != null) {
-                FeedAction(Icons.Default.Star, if (collected) "取消本地收藏" else "本地收藏",
-                    formatCount(video.collects.toLong() + if (collected) 1 else 0), onCollect, collected)
+                FeedAction(Icons.Default.Star, if (collected) "取消收藏" else "收藏",
+                    formatCount(collectCount), onCollect, collected)
             }
             if (onShare != null) {
                 if (video.isLive) FeedAction(Icons.Default.Share, "分享直播间", "分享", onShare)

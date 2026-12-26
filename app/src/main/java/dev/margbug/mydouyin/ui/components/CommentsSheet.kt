@@ -107,7 +107,8 @@ internal fun CommentsSheet(
     navigation: (@Composable RowScope.() -> Unit)? = null,
     commentBanner: (@Composable () -> Unit)? = null,
     alternateContent: (@Composable () -> Unit)? = null,
-    emojis: Map<String, String> = emptyMap()
+    emojis: Map<String, String> = emptyMap(),
+    opaquePanel: Boolean = false
 ) {
     val overlayColors = LocalCupertinoColors.current.forPlaybackOverlay()
     val scope = rememberCoroutineScope()
@@ -344,7 +345,8 @@ internal fun CommentsSheet(
         },
         shape = RoundedCornerShape(26.dp),
         onMedia = true,
-        panel = true
+        panel = true,
+        opaque = opaquePanel
     ) {
         CompositionLocalProvider(LocalCupertinoColors provides overlayColors) {
             val c = LocalCupertinoColors.current
